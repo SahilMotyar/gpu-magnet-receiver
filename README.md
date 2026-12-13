@@ -1,75 +1,55 @@
-# GPU → phone magnetic receiver (browser)
+# GPU → phone magnetic messaging
 
-A **single self-contained web page** that turns an Android phone into a live receiver for a
-GPU-generated magnetic covert channel. It reads the phone's magnetometer in the browser,
-decodes a framed message that a laptop's GPU sends by switching its workload busy/idle, and
-shows the text on screen — **no app installed**, and once loaded it runs **fully offline**
-(no network calls at runtime), so the phone can be in airplane mode.
+Send a short text from a laptop to a nearby phone using **only the magnetic field** from the
+laptop's GPU. The GPU is switched between a heavy load and idle in a timed pattern; a phone
+lying on the laptop records the field with the free **phyphox** app, and a web page decodes the
+message back. No wires, no network between the two — just the magnetic field.
 
-This is the phone-side receiver for a home reproduction of published magnetic covert-channel
-research (MAGNETO, MagneComm). It is a **lab demonstration**, not a product: it only works
-with the phone touching or sitting on the laptop, it is slow (~0.5–2 bits/s), and it is
-**Android Chrome only** (it relies on the Generic Sensor API, which iOS/Safari do not
-expose).
+It's a home reproduction of published research (MAGNETO, MagneComm) for fun and learning. It's
+slow and needs the phone touching the laptop; it is not a practical communication method.
 
-## Protocol
+Two files:
 
-The page decodes a simple radio-style frame:
+| file | what it does |
+|---|---|
+| **`send_message.py`** | runs on the laptop; drives the GPU to transmit the message |
+| **`analyzer.html`** | open in any browser; upload the phyphox recording, it shows the message |
 
-```
-[ PREAMBLE ][ SFD ][ LENGTH ][ PAYLOAD ][ CRC-16 ]
-```
+## How to use
 
-- **Preamble** = 16 logical `1`s (a square wave for clock/level lock)
-- **SFD** = `0x7E`
-- **LENGTH** = 1 byte, **PAYLOAD** = ASCII, **CRC-16/CCITT** (poly `0x1021`, init `0xFFFF`,
-  over LENGTH+PAYLOAD), 2 bytes, bytes MSB-first
-- **Manchester** per bit: logical `1` = idle→busy, logical `0` = busy→idle, with *busy* =
-  the higher field level
+1. **Send** (laptop, needs Microsoft Edge + the discrete GPU on):
+   ```
+   python send_message.py "HELLO FROM MY LAPTOP"
+   ```
+   Put the phone on the laptop (on the keyboard is strongest), start **phyphox → Magnetometer →
+   record**, then press Enter to transmit. `--bit 1.0` (default) is the most reliable; `0.5` /
+   `0.25` are faster but need a stronger signal.
 
-The receiver detrends the signal, auto-picks the strongest of the three axes, finds the
-preamble by cross-correlation, recovers the bit clock, reads the half-bits, undoes the
-Manchester coding and checks the CRC. The shared decode logic lives in one block inside
-`index.html` between `//__CORE_START__` and `//__CORE_END__`; the Node self-test imports
-that exact block so the page and the test can't drift apart.
+2. **Record**: when it finishes, **pause** phyphox and **export** the data (the `.zip`).
 
-## Use it
+3. **Decode**: open **`analyzer.html`** (double-click it, or host it — see below) and drop in the
+   exported `.zip` (or the `Raw Data.csv`). It finds the preamble, decodes the bits, checks the
+   checksum, and shows the message. It auto-detects the bit length and the best axis, so
+   recordings from the keyboard spot or the side of the laptop both work.
 
-1. Host `index.html` over **HTTPS** (the Generic Sensor API is blocked on plain HTTP and on
-   `file://`). GitHub Pages is the easy option — see below.
-2. On **Android Chrome**, enable the sensor class once:
-   open `chrome://flags/#enable-generic-sensor-extra-classes`, set **Enabled**, relaunch.
-3. Open the page's HTTPS URL, tap **Start listening**, allow the **motion sensors** prompt.
-4. You can now switch the phone to **airplane mode** — the page keeps working offline.
-5. Put the phone where the laptop's signal is strong (touching / on the laptop). Pick the
-   same **bit length** the laptop is sending (or `auto-detect`). On a good checksum the page
-   shows the decoded **text**, a green **CRC OK** badge, the locked bit rate, and the
-   measured busy-vs-idle field swing in µT. **Record / Stop / Decode** is a manual fallback.
+## Hosting the analyzer
 
-Browsers deliver the magnetometer at only ~50 Hz (vs ~100 Hz for a dedicated app), so the
-faster bit lengths are less reliable here; **1.0 s/bit** is the dependable choice.
+`analyzer.html` is a single self-contained page with **no sensor, no permissions, and no network
+calls** — so it works in any browser and can be hosted anywhere static (GitHub Pages, Netlify)
+or just opened from disk. On GitHub Pages it will live at `…/analyzer.html`.
 
-### Host on GitHub Pages
+## How it works
 
-1. Push this folder to a new GitHub repo.
-2. **Settings → Pages →** deploy from the branch, root folder.
-3. Open `https://<user>.github.io/<repo>/` on the phone (it serves `index.html`).
+The message is framed as `preamble (16 ones) + SFD (0x7E) + length + payload + CRC-16/CCITT`,
+with every bit Manchester-coded (logical 1 = idle-then-busy, 0 = busy-then-idle). The sender and
+the analyzer use the exact same format. The analyzer removes slow drift, locks onto the preamble
+by cross-correlation, recovers the bit timing, reads the bits, and verifies the CRC.
 
-The page makes **no network requests at runtime** — HTTPS is only needed so the browser
-unlocks the sensor.
+## Notes / limits
 
-## Verify without a phone
-
-```
-node selftest.mjs
-```
-
-Extracts the decoder core from `index.html`, runs a synthetic ~50 Hz magnetometer stream
-(drift + noise) for `HELLO FROM MY LAPTOP`, and checks it decodes with CRC `0x4eea` — and
-that a too-weak signal is **not** falsely decoded. Ends with `SELFTEST: PASS`. (Node 18+.)
-
-## Safety / scope
-
-Reads only the phone's own magnetometer, on hardware you control, with your consent. No
-network, no background activity, no data sent anywhere. It is a reproducible demonstration
-of a known side channel, not a general-purpose communication method.
+- Laptop needs **Microsoft Edge** and the discrete GPU powered on (on an ASUS G14, that's GPU
+  mode **Standard**). `send_message.py` checks the adapter — change `--require` to match your
+  GPU name, or pass `--require ""` to skip the check.
+- The phone must **touch / sit on the laptop**; the signal fades within a few cm.
+- Throughput is roughly **0.5–2 bits per second**. Short messages work best.
+- `send_message.py` is Windows-only (it talks to Edge) and needs no third-party Python packages.
