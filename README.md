@@ -45,7 +45,7 @@ or just opened from disk. On GitHub Pages it will live at `…/analyzer.html`.
 
 ## How it works
 
-The message is framed as `preamble (16 ones) + SFD (0x7E) + length + payload + CRC-16/CCITT`,
+The message is framed as `preamble (8 ones) + SFD (0x7E) + length + payload + CRC-8`,
 with every bit Manchester-coded (logical 1 = idle-then-busy, 0 = busy-then-idle). The sender and
 the analyzer use the exact same format. The analyzer removes slow drift, locks onto the preamble
 by cross-correlation, recovers the bit timing, reads the bits, and verifies the CRC.
@@ -59,5 +59,10 @@ by cross-correlation, recovers the bit timing, reads the bits, and verifies the 
 - **CPU version (`send_message_cpu.py`):** works on any OS, no Edge, no GPU. The CPU's field is
   weaker, so keep the phone on the CPU hotspot and use `--bit 1.0`.
 - Both are **self-contained** and use only the Python standard library (no `pip install`).
+- **Framing overhead:** 32 fixed logical bits per message (preamble 8 + SFD 8 + length 8 + CRC-8 8),
+  i.e. 64 half-bits, down from 48 logical bits before. Total on-air logical bits = 32 + 8×payload
+  bytes. The analyzer's fastest usable bit length is now **0.1 s** (auto-detect tries
+  1 / 0.5 / 0.25 / 0.15 / 0.1 s; the sender's hard floor is 0.05 s). Shorter bit lengths and the
+  shorter preamble are faster but less robust — use a slower `--bit` if a decode is flaky.
 - The phone must **touch / sit on the laptop**; the signal fades within a few cm.
 - Throughput is roughly **0.5–2 bits per second**. Short messages work best.

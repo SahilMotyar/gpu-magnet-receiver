@@ -6,8 +6,8 @@ the laptop records the field with phyphox (Magnetometer), and analyzer.html deco
     python send_message.py "HELLO FROM MY LAPTOP"
     python send_message.py "HI" --bit 1.0
 
-Frame: preamble(16 ones) + SFD(0x7E) + length + payload + CRC-16/CCITT, every bit Manchester
--coded (1 = idle-then-busy, 0 = busy-then-idle). analyzer.html uses the same format. Needs
+Frame: preamble(8 ones) + SFD(0x7E) + length + payload + CRC-8, every bit Manchester-coded
+(1 = idle-then-busy, 0 = busy-then-idle). analyzer.html uses the same format. Needs
 Microsoft Edge and the discrete GPU on (GPU mode Standard). Self-contained, stdlib only.
 """
 import argparse
@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-PREAMBLE_ONES, SFD, CRC_POLY, CRC_INIT = 16, 0x7E, 0x1021, 0xFFFF
+PREAMBLE_ONES, SFD, CRC_POLY = 8, 0x7E, 0x07
 
 
 def bytes_to_bits(data):
@@ -35,13 +35,13 @@ def bytes_to_bits(data):
     return out
 
 
-def crc16_ccitt(data):
-    crc = CRC_INIT
+def crc8(data):
+    crc = 0
     for byte in data:
-        crc ^= byte << 8
+        crc ^= byte
         for _ in range(8):
-            crc = ((crc << 1) ^ CRC_POLY) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
-    return crc & 0xFFFF
+            crc = ((crc << 1) ^ CRC_POLY) & 0xFF if (crc & 0x80) else (crc << 1) & 0xFF
+    return crc & 0xFF
 
 
 def manchester(bits):
@@ -53,9 +53,9 @@ def manchester(bits):
 
 def build_halfbits(payload):
     body = bytes([len(payload)]) + payload
-    crc = crc16_ccitt(body)
+    crc = crc8(body)
     logical = ([1] * PREAMBLE_ONES + bytes_to_bits(bytes([SFD]))
-               + bytes_to_bits(body + bytes([(crc >> 8) & 0xFF, crc & 0xFF])))
+               + bytes_to_bits(body + bytes([crc])))
     return manchester(logical), crc
 
 
@@ -300,7 +300,7 @@ def main():
     half = a.bit / 2.0
     sched, crc = build_halfbits(payload)
     dur = len(sched) * half
-    print(f"Message : {payload!r}  ({len(payload)} bytes, CRC-16 = 0x{crc:04X})")
+    print(f"Message : {payload!r}  ({len(payload)} bytes, CRC-8 = 0x{crc:02X})")
     print(f"Timing  : bit {a.bit:g} s -> about {dur:.0f} s of transmission (+{2*a.lead:g} s idle)")
 
     profile = Path(tempfile.gettempdir()) / "gpu_mag_profile"
