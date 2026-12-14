@@ -1,20 +1,14 @@
-"""Send a short text from this laptop's GPU to a nearby phone, through the magnetic field.
+"""Send a short text from this laptop's GPU to a nearby phone through the magnetic field.
 
-The GPU is switched between a heavy WebGPU compute load and idle in a timed pattern. A phone
-lying on the laptop records the magnetic field with the free phyphox app (Magnetometer). You
-export that recording and drop it into analyzer.html, which decodes the message.
+The GPU is switched between a heavy WebGPU load and idle in a timed pattern; a phone lying on
+the laptop records the field with phyphox (Magnetometer), and analyzer.html decodes it.
 
     python send_message.py "HELLO FROM MY LAPTOP"
     python send_message.py "HI" --bit 1.0
 
-Message is framed as: preamble (16 ones) + SFD (0x7E) + length + payload + CRC-16/CCITT,
-every bit Manchester-coded (1 = idle-then-busy, 0 = busy-then-idle). analyzer.html uses the
-exact same format. Needs Microsoft Edge and the discrete GPU on (GPU mode Standard).
-
-This is a reproduction of published research (MAGNETO, MagneComm) for learning. It only works
-with the phone touching/on the laptop, it is slow, and it does not hide from the OS.
-
-Self-contained: no third-party packages, no other files.
+Frame: preamble(16 ones) + SFD(0x7E) + length + payload + CRC-16/CCITT, every bit Manchester
+-coded (1 = idle-then-busy, 0 = busy-then-idle). analyzer.html uses the same format. Needs
+Microsoft Edge and the discrete GPU on (GPU mode Standard). Self-contained, stdlib only.
 """
 import argparse
 import base64
@@ -27,13 +21,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
-# --------------------------------------------------------------------------
-# message framing (must match analyzer.html)
-# --------------------------------------------------------------------------
 PREAMBLE_ONES, SFD, CRC_POLY, CRC_INIT = 16, 0x7E, 0x1021, 0xFFFF
 
 
@@ -57,22 +47,18 @@ def crc16_ccitt(data):
 def manchester(bits):
     out = []
     for b in bits:
-        out += [0, 1] if b else [1, 0]      # 1 -> idle,busy ; 0 -> busy,idle
+        out += [0, 1] if b else [1, 0]
     return out
 
 
 def build_halfbits(payload):
-    length = len(payload)
-    body = bytes([length]) + payload
+    body = bytes([len(payload)]) + payload
     crc = crc16_ccitt(body)
     logical = ([1] * PREAMBLE_ONES + bytes_to_bits(bytes([SFD]))
                + bytes_to_bits(body + bytes([(crc >> 8) & 0xFF, crc & 0xFF])))
     return manchester(logical), crc
 
 
-# --------------------------------------------------------------------------
-# the WebGPU load page (compute shader; window.setBusy toggles it)
-# --------------------------------------------------------------------------
 PAGE_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>GPU load</title></head>
 <body style="font-family:sans-serif"><p id="s">starting...</p><script>
 window.gpuReady=false;window.gpuError=null;window.gpuInfo=null;let busy=false,wake=null;
@@ -102,13 +88,34 @@ const ITER=4000,GROUPS=4096,DISP=4;
 
 EDGE_PATHS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
               r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"]
-FLAGS = ["--force_high_performance_gpu", "--enable-webgpu-developer-features"]
+FLAGS = [
+    "--force_high_performance_gpu", "--enable-webgpu-developer-features",
+    "--window-size=360,250", "--window-position=30,30",
+    "--disable-features=CalculateNativeWinOcclusion",
+    "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+    "--disable-background-timer-throttling",
+]
 PORT = 9339
 
 
-# --------------------------------------------------------------------------
-# minimal WebSocket + Edge DevTools driver (no third-party packages)
-# --------------------------------------------------------------------------
+def _minimize_windows(pid):
+    if sys.platform != "win32":
+        return
+    try:
+        user32 = ctypes.windll.user32
+        proto = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def cb(hwnd, _):
+            wpid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+            if wpid.value == pid and user32.IsWindowVisible(hwnd):
+                user32.ShowWindow(hwnd, 6)
+            return True
+        user32.EnumWindows(proto(cb), 0)
+    except Exception:
+        pass
+
+
 class _WS:
     def __init__(self, url, timeout=15):
         u = urlparse(url)
@@ -225,7 +232,9 @@ class Gpu:
                             self.info = st["i"]
                             if self.require and self.require.lower() not in json.dumps(self.info).lower():
                                 raise RuntimeError("WebGPU is not using the discrete GPU; it reports "
-                                                   + json.dumps(self.info) + ". Set GPU mode to Standard.")
+                                                   + json.dumps(self.info) + ". Set GPU mode to Standard "
+                                                   "(in Eco the discrete GPU is off).")
+                            _minimize_windows(self.proc.pid)
                             return
             except (OSError, ConnectionError, ValueError):
                 pass
@@ -237,14 +246,15 @@ class Gpu:
 
     def set_busy(self, state):
         self._mid += 1
+        expr = f"window.setBusy({'true' if state else 'false'})"
         try:
-            self._ws.send(json.dumps({"id": self._mid, "method": "Runtime.evaluate", "params": {
-                "expression": f"window.setBusy({'true' if state else 'false'})"}}))
+            self._ws.send(json.dumps({"id": self._mid, "method": "Runtime.evaluate",
+                                      "params": {"expression": expr}}))
         except (OSError, ConnectionError):
-            try:                                    # one reconnect so a dropped socket is not fatal
+            try:
                 self._ws = _WS(self.page["webSocketDebuggerUrl"])
-                self._ws.send(json.dumps({"id": self._mid, "method": "Runtime.evaluate", "params": {
-                    "expression": f"window.setBusy({'true' if state else 'false'})"}}))
+                self._ws.send(json.dumps({"id": self._mid, "method": "Runtime.evaluate",
+                                          "params": {"expression": expr}}))
             except (OSError, ConnectionError):
                 pass
 
@@ -257,17 +267,6 @@ class Gpu:
         if self.proc and self.proc.poll() is None:
             subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)
         self.proc = None
-
-
-def code_durations(seed=20261211, total=30.0):
-    import random
-    rng = random.Random(seed)
-    out, t = [], 0.0
-    while t < total:
-        d = min(rng.uniform(0.3, 1.2), total - t)
-        out.append(d)
-        t += d
-    return out
 
 
 def power_status():
@@ -325,11 +324,13 @@ def main():
             print("\nAborted.")
             return 1
 
+    tx_begin = tx_end = None
     gpu.open_fast()
     try:
         gpu.set_busy(False)
         t0 = time.time() + a.lead
-        for k, s in enumerate(sched):             # absolute timing so it cannot drift
+        tx_begin = t0
+        for k, s in enumerate(sched):
             delay = (t0 + k * half) - time.time()
             if delay > 0:
                 time.sleep(delay)
@@ -338,12 +339,16 @@ def main():
         while time.time() < end:
             time.sleep(min(0.02, end - time.time()))
         gpu.set_busy(False)
+        tx_end = time.time()
         time.sleep(a.lead)
     finally:
         gpu.close_fast()
         gpu.stop()
 
-    print(f"\nDone - transmitted {len(sched)} switches over ~{dur:.0f} s.")
+    actual = (tx_end - tx_begin) if (tx_begin and tx_end) else dur
+    payload_bits = len(payload) * 8
+    print(f"\nDone - transmitted {len(sched)} switches.")
+    print(f"Time on air: {actual:.1f} s for {payload_bits} payload bits ({payload_bits / actual:.2f} bits/s).")
     print("Now in phyphox: pause, export the data, and drop the file into analyzer.html.")
     return 0
 

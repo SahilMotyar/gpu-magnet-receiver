@@ -8,22 +8,27 @@ message back. No wires, no network between the two — just the magnetic field.
 It's a home reproduction of published research (MAGNETO, MagneComm) for fun and learning. It's
 slow and needs the phone touching the laptop; it is not a practical communication method.
 
-Two files:
+Files:
 
 | file | what it does |
 |---|---|
-| **`send_message.py`** | runs on the laptop; drives the GPU to transmit the message |
+| **`send_message.py`** | laptop sender using the **GPU** (needs Microsoft Edge + the discrete GPU) |
+| **`send_message_cpu.py`** | laptop sender using the **CPU** instead — for machines without a usable GPU |
 | **`analyzer.html`** | open in any browser; upload the phyphox recording, it shows the message |
 
 ## How to use
 
-1. **Send** (laptop, needs Microsoft Edge + the discrete GPU on):
+1. **Send** (laptop):
    ```
-   python send_message.py "HELLO FROM MY LAPTOP"
+   python send_message.py "HELLO FROM MY LAPTOP"        # GPU version
+   python send_message_cpu.py "HELLO FROM MY LAPTOP"    # CPU version (no GPU/Edge needed)
    ```
-   Put the phone on the laptop (on the keyboard is strongest), start **phyphox → Magnetometer →
-   record**, then press Enter to transmit. `--bit 1.0` (default) is the most reliable; `0.5` /
-   `0.25` are faster but need a stronger signal.
+   Put the phone on the laptop, start **phyphox → Magnetometer → record**, then press Enter to
+   transmit. The GPU window opens briefly and then **minimizes itself** so it's out of your way
+   (it keeps running minimized). It prints the actual **time on air** and bits/s when done.
+   `--bit 1.0` (default) is the most reliable; `0.5` / `0.25` are faster but need a stronger
+   signal. Phone placement: for the GPU version, over the keyboard (above the discrete GPU);
+   for the CPU version, over the CPU hotspot (middle/top of the keyboard area).
 
 2. **Record**: when it finishes, **pause** phyphox and **export** the data (the `.zip`).
 
@@ -47,9 +52,12 @@ by cross-correlation, recovers the bit timing, reads the bits, and verifies the 
 
 ## Notes / limits
 
-- Laptop needs **Microsoft Edge** and the discrete GPU powered on (on an ASUS G14, that's GPU
-  mode **Standard**). `send_message.py` checks the adapter — change `--require` to match your
-  GPU name, or pass `--require ""` to skip the check.
+- **GPU version:** needs **Microsoft Edge** and the discrete GPU powered on (on an ASUS G14
+  that's GPU mode **Standard** — in **Eco** the discrete GPU is off and it will refuse). It
+  checks the adapter name; change `--require` to match your GPU, or `--require ""` to skip the
+  check. Windows-only (it talks to Edge). The discrete GPU gives a much stronger signal.
+- **CPU version (`send_message_cpu.py`):** works on any OS, no Edge, no GPU. The CPU's field is
+  weaker, so keep the phone on the CPU hotspot and use `--bit 1.0`.
+- Both are **self-contained** and use only the Python standard library (no `pip install`).
 - The phone must **touch / sit on the laptop**; the signal fades within a few cm.
 - Throughput is roughly **0.5–2 bits per second**. Short messages work best.
-- `send_message.py` is Windows-only (it talks to Edge) and needs no third-party Python packages.

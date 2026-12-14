@@ -73,7 +73,7 @@
     Manchester + CRC-16). Works in any modern browser.</div>
 
 <script>
-//__CORE_START__  (decoder core — identical to receiver.html; mirrors scripts/modem.py + receive_message.py)
+//__CORE_START__
 (function(global){
   "use strict";
   var PREAMBLE_ONES = 16, SFD = 0x7e, CRC_POLY = 0x1021, CRC_INIT = 0xFFFF;
@@ -192,7 +192,7 @@
 })(typeof window!=="undefined"?window:(typeof globalThis!=="undefined"?globalThis:this));
 //__CORE_END__
 
-//__IO_START__  (phyphox CSV + zip parsing; pure, no DOM)
+//__IO_START__
 (function(global){
   "use strict";
   function detectDelim(s){ return (s.split(";").length>s.split(",").length)?";":","; }
@@ -248,7 +248,6 @@
 })(typeof window!=="undefined"?window:(typeof globalThis!=="undefined"?globalThis:this));
 //__IO_END__
 
-// ===================== UI (browser only) =====================
 (function(){
   if(typeof document==="undefined") return;
   var C=window.COVERT_CORE, IO=window.COVERT_IO, $=function(id){return document.getElementById(id);};
@@ -287,6 +286,11 @@
     if(st.swing_uT!=null) s.appendChild(stat("field swing", st.swing_uT.toFixed(2)+" µT"));
     if(st.peak!=null) s.appendChild(stat("preamble r", st.peak.toFixed(2)+" (×"+st.ratio.toFixed(1)+")"));
     if(st.invalid!=null) s.appendChild(stat("invalid symbols", st.invalid));
+    if(frame && st.bit_s){
+      var framedBits=C.buildFrameBits(frame.payload).logicalBits.length;
+      var onair=framedBits*st.bit_s, pbits=frame.payload.length*8;
+      s.appendChild(stat("time on air", onair.toFixed(1)+" s ("+(pbits/onair).toFixed(2)+" bits/s)"));
+    }
     drawWave(out);
   }
   function badge(t,cls){ var e=document.createElement("span"); e.className="badge"+(cls?" "+cls:""); e.textContent=t; return e; }
@@ -302,7 +306,6 @@
     for(i=0;i<n;i++){ var x=i/(n-1)*W, y=H-8-((sig[i]*sign-mn)/rng)*(H-16);
       if(i===0)ctx.moveTo(x,y); else ctx.lineTo(x,y); }
     ctx.stroke();
-    // mark the decoded frame start
     if(aux.start_idx!=null){ var fx=aux.start_idx/(n-1)*W; ctx.strokeStyle="#c0392b"; ctx.beginPath();
       ctx.moveTo(fx,0); ctx.lineTo(fx,H); ctx.stroke(); }
   }
