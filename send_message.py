@@ -5,10 +5,13 @@ the laptop records the field with phyphox (Magnetometer), and analyzer.html deco
 
     python send_message.py "HELLO FROM MY LAPTOP"
     python send_message.py "HI" --bit 1.0
+    python send_message.py --find          # no phone needed to START; finds the best spot
 
 Frame: preamble(8 ones) + SFD(0x7E) + length + payload + CRC-8, every bit Manchester-coded
-(1 = idle-then-busy, 0 = busy-then-idle). analyzer.html uses the same format. Needs
-Microsoft Edge and the discrete GPU on (GPU mode Standard). Self-contained, stdlib only.
+(1 = idle-then-busy, 0 = busy-then-idle). analyzer.html uses the same format. Needs Microsoft
+Edge or Google Chrome and a WebGPU-capable GPU (a discrete GPU gives a far stronger signal;
+on an ASUS G14 set GPU mode Standard). Works on Windows/macOS/Linux. Self-contained, stdlib
+only.
 """
 import argparse
 import base64
@@ -86,8 +89,18 @@ const ITER=4000,GROUPS=4096,DISP=4;
 }catch(e){window.gpuError=String(e&&e.message||e);document.getElementById("s").textContent="ERROR: "+window.gpuError;}})();
 </script></body></html>"""
 
-EDGE_PATHS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-              r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"]
+BROWSER_PATHS = [
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/usr/bin/microsoft-edge", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium", "/usr/bin/chromium-browser",
+]
+INTEGRATED_HINTS = ["uhd graphics", "iris", "hd graphics", "radeon(tm) graphics", "vega",
+                    "basic render", "llvmpipe", "swiftshader", "microsoft basic", "apple"]
 FLAGS = [
     "--force_high_performance_gpu", "--enable-webgpu-developer-features",
     "--window-size=360,250", "--window-position=30,30",
@@ -181,9 +194,21 @@ class _WS:
             pass
 
 
+def find_browser(override=None):
+    if override:
+        return override if Path(override).exists() else None
+    return next((p for p in BROWSER_PATHS if Path(p).exists()), None)
+
+
+def looks_integrated(desc):
+    d = (desc or "").lower()
+    return any(h in d for h in INTEGRATED_HINTS)
+
+
 class Gpu:
-    def __init__(self, require="6800S"):
+    def __init__(self, require="", browser=None):
         self.require = require
+        self.browser = browser
         self.base = f"http://127.0.0.1:{PORT}"
         self.proc = self.page = self.info = self._ws = None
         self._mid = 1
@@ -209,9 +234,10 @@ class Gpu:
             ws.close()
 
     def prepare(self, profile, wait=30):
-        exe = next((p for p in EDGE_PATHS if Path(p).exists()), None)
+        exe = find_browser(self.browser)
         if exe is None:
-            raise RuntimeError("Microsoft Edge was not found.")
+            raise RuntimeError("No Chromium browser found. Install Microsoft Edge or Google "
+                               "Chrome, or pass --browser with the full path to its executable.")
         page_file = Path(tempfile.gettempdir()) / "gpu_mag_load.html"
         page_file.write_text(PAGE_HTML, encoding="utf-8")
         Path(profile).mkdir(exist_ok=True)
@@ -265,7 +291,14 @@ class Gpu:
 
     def stop(self):
         if self.proc and self.proc.poll() is None:
-            subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)
+            else:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
         self.proc = None
 
 
@@ -281,14 +314,54 @@ def power_status():
     return f"battery {pct}, " + ("charger in" if st.ACLineStatus == 1 else "on battery")
 
 
+def find(seconds, browser, require):
+    profile = Path(tempfile.gettempdir()) / "gpu_mag_profile"
+    gpu = Gpu(require=require, browser=browser)
+    print("Opening the GPU window ...", flush=True)
+    try:
+        gpu.prepare(profile)
+    except (RuntimeError, OSError) as e:
+        print(e)
+        gpu.stop()
+        return 2
+    print("GPU adapter:", gpu.info.get("description"), "|", power_status())
+    if looks_integrated(gpu.info.get("description")):
+        print("NOTE: this looks like an integrated GPU - the signal will likely be weak.")
+    print(f"\nHotspot finder: the GPU toggles full load on/off at 1 Hz for {seconds:g} s.")
+    print("Open phyphox (Magnetometer, show all 3 axes), then slowly slide the phone over the")
+    print("laptop and watch for the biggest, cleanest square wave - that spot/axis is best.\n")
+    gpu.open_fast()
+    try:
+        t0, state = time.time(), 0
+        while time.time() - t0 < seconds:
+            state = 1 - state
+            gpu.set_busy(bool(state))
+            print(f"\r  {seconds - (time.time() - t0):4.0f} s left  (watch phyphox)", end="", flush=True)
+            time.sleep(0.5)
+        gpu.set_busy(False)
+    finally:
+        print()
+        gpu.close_fast()
+        gpu.stop()
+    print("Done. Send from the strongest spot/axis with send_message.py.")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="Send text from the GPU to a phone via the magnetic field.")
-    ap.add_argument("message", help="text to send (ASCII)")
-    ap.add_argument("--bit", type=float, default=1.0, help="seconds per bit (0.25-1.0; 1.0 is most reliable)")
+    ap.add_argument("message", nargs="?", help="text to send (ASCII)")
+    ap.add_argument("--bit", type=float, default=1.0, help="seconds per bit (0.1-1.0; 1.0 is most reliable)")
     ap.add_argument("--lead", type=float, default=5.0, help="idle seconds before and after the message")
-    ap.add_argument("--require", default="6800S", help="substring the GPU adapter must match")
+    ap.add_argument("--find", action="store_true", help="hotspot finder: toggle load at 1 Hz so you can find the best spot")
+    ap.add_argument("--find-secs", type=float, default=60.0, help="how long the hotspot finder runs")
+    ap.add_argument("--browser", help="full path to Edge/Chrome if auto-detect fails")
+    ap.add_argument("--require", default="", help="only use a GPU whose name contains this (e.g. 6800S); empty = any")
     ap.add_argument("--yes", action="store_true", help="transmit without the Enter prompt")
     a = ap.parse_args()
+    if a.find:
+        return find(a.find_secs, a.browser, a.require)
+    if not a.message:
+        ap.error("give a message to send, or use --find to locate the hotspot")
     try:
         payload = a.message.encode("ascii")
     except UnicodeEncodeError:
@@ -304,8 +377,8 @@ def main():
     print(f"Timing  : bit {a.bit:g} s -> about {dur:.0f} s of transmission (+{2*a.lead:g} s idle)")
 
     profile = Path(tempfile.gettempdir()) / "gpu_mag_profile"
-    gpu = Gpu(require=a.require)
-    print("\nOpening the GPU window (separate Edge) ...", flush=True)
+    gpu = Gpu(require=a.require, browser=a.browser)
+    print("\nOpening the GPU window ...", flush=True)
     try:
         gpu.prepare(profile)
     except (RuntimeError, OSError) as e:
@@ -313,6 +386,9 @@ def main():
         gpu.stop()
         return 2
     print("GPU adapter:", gpu.info.get("description"), "|", power_status())
+    if looks_integrated(gpu.info.get("description")):
+        print("NOTE: this looks like an integrated GPU - the signal may be weak. If you have a "
+              "discrete GPU, enable it; then run with --find to locate the best spot.")
 
     if not a.yes:
         print("\n1) Put the phone on the laptop (on the keyboard is strongest).")

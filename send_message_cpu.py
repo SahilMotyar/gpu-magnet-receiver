@@ -64,12 +64,41 @@ def _worker(flag, stop):
 
 def main():
     ap = argparse.ArgumentParser(description="Send text from the CPU to a phone via the magnetic field.")
-    ap.add_argument("message", help="text to send (ASCII)")
+    ap.add_argument("message", nargs="?", help="text to send (ASCII)")
     ap.add_argument("--bit", type=float, default=1.0, help="seconds per bit (1.0 is most reliable)")
     ap.add_argument("--lead", type=float, default=5.0, help="idle seconds before and after the message")
     ap.add_argument("--workers", type=int, default=0, help="CPU worker processes (default: all cores)")
+    ap.add_argument("--find", action="store_true", help="hotspot finder: toggle load at 1 Hz so you can find the best spot")
+    ap.add_argument("--find-secs", type=float, default=60.0, help="how long the hotspot finder runs")
     ap.add_argument("--yes", action="store_true", help="transmit without the Enter prompt")
     a = ap.parse_args()
+    nworkers = a.workers if a.workers > 0 else (mp.cpu_count() or 4)
+
+    if a.find:
+        flag, stop = mp.Value("i", 0), mp.Value("i", 0)
+        workers = [mp.Process(target=_worker, args=(flag, stop), daemon=True) for _ in range(nworkers)]
+        for w in workers:
+            w.start()
+        print(f"Hotspot finder: {nworkers} cores toggle on/off at 1 Hz for {a.find_secs:g} s.")
+        print("Open phyphox (Magnetometer, all 3 axes); slide the phone over the laptop and")
+        print("watch for the biggest, cleanest square wave - that spot/axis is best.\n")
+        try:
+            t0, s = time.time(), 0
+            while time.time() - t0 < a.find_secs:
+                s = 1 - s
+                flag.value = s
+                print(f"\r  {a.find_secs - (time.time() - t0):4.0f} s left  (watch phyphox)", end="", flush=True)
+                time.sleep(0.5)
+        finally:
+            print()
+            stop.value = 1
+            for w in workers:
+                w.join(timeout=2)
+        print("Done. Send from the strongest spot/axis with send_message_cpu.py.")
+        return 0
+
+    if not a.message:
+        ap.error("give a message to send, or use --find to locate the hotspot")
     try:
         payload = a.message.encode("ascii")
     except UnicodeEncodeError:
@@ -77,8 +106,6 @@ def main():
         return 2
     if a.bit < 0.05:
         ap.error("--bit too small for a phone's ~100 Hz sampling")
-
-    nworkers = a.workers if a.workers > 0 else (mp.cpu_count() or 4)
     half = a.bit / 2.0
     sched, crc = build_halfbits(payload)
     dur = len(sched) * half
